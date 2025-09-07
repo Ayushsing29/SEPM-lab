@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Online Voting System (Local Demo)</title>
+  <style>
+    body { font-family: system-ui,-apple-system,Segoe UI,Roboto,sans-serif; margin:0; background:#f6f7f9; }
+    header { background:#0d6efd; color:#fff; padding:12px 16px; }
+    main { padding:16px; max-width:900px; margin:0 auto; }
+    section { background:#fff; border:1px solid #e5e7eb; border-radius:8px; padding:16px; margin:16px 0; }
+    h2 { margin:0 0 12px 0; }
+    input, textarea, button { padding:8px; margin:4px 0; }
+    .row { display:flex; gap:12px; flex-wrap:wrap; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:9999px; background:#eef2ff; color:#3730a3; font-size:12px; margin-left:8px; }
+    .muted { color:#6b7280; }
+    .option { padding:6px 8px; border:1px solid #e5e7eb; border-radius:6px; margin:6px 0; display:flex; justify-content:space-between; align-items:center; }
+    .election { border-top:1px dashed #e5e7eb; margin-top:8px; padding-top:8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Online Voting System (Local) <span id="roleBadge" class="pill">guest</span></h1>
+  </header>
+  <main>
+    <section id="authSection">
+      <h2>Authentication</h2>
+      <div class="row">
+        <div>
+          <h3>Login</h3>
+          <input id="loginUsername" placeholder="username" />
+          <input id="loginPassword" type="password" placeholder="password" />
+          <div><button id="loginBtn">Login</button></div>
+        </div>
+        <div>
+          <h3>Register (voter)</h3>
+          <input id="regUsername" placeholder="username" />
+          <input id="regPassword" type="password" placeholder="password" />
+          <div><button id="registerBtn">Register</button></div>
+        </div>
+      </div>
+      <p class="muted">Default admin: <code>admin</code> / <code>Admin@123</code></p>
+      <div id="authMsg" class="muted"></div>
+    </section>
+
+    <section id="meSection" style="display:none;">
+      <div class="row" style="justify-content:space-between; align-items:center;">
+        <div>Signed in as <strong id="meName"></strong> (<span id="meRole"></span>)</div>
+        <div><button id="logoutBtn">Logout</button></div>
+      </div>
+    </section>
+
+    <section id="adminSection" style="display:none;">
+      <h2>Admin Panel</h2>
+      <div>
+        <h3>Create Election</h3>
+        <input id="elName" placeholder="Election name" style="width:100%;" />
+        <textarea id="elOptions" placeholder="Enter one option per line" rows="4" style="width:100%;"></textarea>
+        <div><button id="createElectionBtn">Create</button></div>
+      </div>
+      <div class="election">
+        <h3>All Elections</h3>
+        <div id="adminElections"></div>
+      </div>
+    </section>
+
+    <section id="voterSection" style="display:none;">
+      <h2>Open Elections</h2>
+      <div id="voterElections"></div>
+    </section>
+  </main>
+
+  <script>
+(function() {
+  'use strict';
+
+  const STORAGE_KEY = 'ovs_data_v1';
+  const SESSION_KEY = 'ovs_session_v1';
+
+  function readData() {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      const init = { users: [], elections: [] };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(init));
+      return init;
+    }
+    try { return JSON.parse(raw); } catch { return { users: [], elections: [] }; }
+  }
+  function writeData(data) { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
+
+  function getSession() {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+  function setSession(sess) { localStorage.setItem(SESSION_KEY, JSON.stringify(sess)); }
+  function clearSession() { localStorage.removeItem(SESSION_KEY); }
+
+  // Simple, non-cryptographic hash for demo
+  function hash(s) {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) {
+      h = ((h << 5) - h) + s.charCodeAt(i);
+      h |= 0;
+    }
+    return ('00000000' + (h >>> 0).toString(16)).slice(-8);
+  }
+
+  function ensureAdmin() {
+    const data = readData();
+    if (!data.users.some(u => u.username === 'admin')) {
+      data.users.push({ username: 'admin', passwordHash: hash('Admin@123'), role: 'admin' });
+      writeData(data);
+    }
+  }
+
+  function id(prefix) { return prefix + '_' + Math.random().toString(36).slice(2, 10); }
+
+  function setAuthUi() {
+    const sess = getSession();
+    const isAuthed = !!sess;
+    document.getElementById('authSection').style.display = isAuthed ? 'none' : 'block';
+    document.getElementById('meSection').style.display = isAuthed ? 'block' : 'none';
+    document.getElementById('adminSection').style.display = (isAuthed && sess.role === 'admin') ? 'block' : 'none';
+    document.getElementById('voterSection').style.display = isAuthed ? 'block' : 'none';
+    document.getElementById('roleBadge').textContent = isAuthed ? sess.role : 'guest';
+    document.getElementById('meName').textContent = isAuthed ? sess.username : '';
+    document.getElementById('meRole').textContent = isAuthed ? sess.role : '';
+    loadAdminElections();
+    loadOpenElections();
+  }
+
+  function register() {
+    const username = document.getElementById('regUsername').value.trim();
+    const password = document.getElementById('regPassword').value;
+    const msg = document.getElementById('authMsg');
+    if (!username || !password) { msg.textContent = 'username and password required'; return; }
+    const data = readData();
+    if (data.users.some(u => u.username === username)) { msg.textContent = 'Username already exists'; return; }
+    data.users.push({ username, passwordHash: hash(password), role: 'voter' });
+    writeData(data);
+    msg.textContent = 'Registered. You can now login.';
+    document.getElementById('regUsername').value = '';
+    document.getElementById('regPassword').value = '';
+  }
+
+  function login() {
+    const username = document.getElementById('loginUsername').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const msg = document.getElementById('authMsg');
+    const data = readData();
+    const user = data.users.find(u => u.username === username);
+    if (!user || user.passwordHash !== hash(password)) { msg.textContent = 'Invalid credentials'; return; }
+    setSession({ username: user.username, role: user.role });
+    document.getElementById('loginUsername').value = '';
+    document.getElementById('loginPassword').value = '';
+    msg.textContent = '';
+    setAuthUi();
+  }
+
+  function logout() { clearSession(); setAuthUi(); }
+
+  function createElection() {
+    const sess = getSession();
+    if (!sess || sess.role !== 'admin') return;
+    const name = document.getElementById('elName').value.trim();
+    const options = document.getElementById('elOptions').value.split('\n').map(s => s.trim()).filter(Boolean);
+    if (!name || options.length < 2) { alert('Provide a name and at least two options.'); return; }
+    const data = readData();
+    data.elections.push({
+      id: id('e'),
+      name,
+      options,
+      isOpen: true,
+      createdBy: sess.username,
+      createdAt: new Date().toISOString(),
+      votes: []
+    });
+    writeData(data);
+    document.getElementById('elName').value = '';
+    document.getElementById('elOptions').value = '';
+    loadAdminElections();
+    loadOpenElections();
+  }
+
+  function openElection(eid, isOpen) {
+    const data = readData();
+    const e = data.elections.find(x => x.id === eid);
+    if (!e) return;
+    e.isOpen = !!isOpen;
+    writeData(data);
+    loadAdminElections();
+    loadOpenElections();
+  }
+
+  function hasVoted(election, username) { return election.votes.some(v => v.username === username); }
+
+  function vote(eid, optionIndex) {
+    const sess = getSession();
+    if (!sess) return;
+    const data = readData();
+    const e = data.elections.find(x => x.id === eid);
+    if (!e) { alert('Election not found'); return; }
+    if (!e.isOpen) { alert('Election is closed'); return; }
+    if (hasVoted(e, sess.username)) { alert('You have already voted in this election'); return; }
+    if (optionIndex < 0 || optionIndex >= e.options.length) { alert('Invalid option'); return; }
+    e.votes.push({ username: sess.username, optionIndex, at: new Date().toISOString() });
+    writeData(data);
+    alert('Vote recorded');
+    loadOpenElections();
+    loadAdminElections();
+  }
+
+  function results(eid) {
+    const data = readData();
+    const e = data.elections.find(x => x.id === eid);
+    if (!e) { alert('Election not found'); return; }
+    const counts = Array(e.options.length).fill(0);
+    for (const v of e.votes) {
+      const oi = v.optionIndex;
+      if (typeof oi === 'number' && oi >= 0 && oi < counts.length) counts[oi]++;
+    }
+    const lines = e.options.map((o, i) => o + ': ' + counts[i] + ' votes').join('\n');
+    alert(e.name + '\n\n' + lines + '\n\nTotal: ' + e.votes.length);
+  }
+
+  function renderAdminElections(list) {
+    const container = document.getElementById('adminElections');
+    container.innerHTML = '';
+    for (const e of list) {
+      const div = document.createElement('div');
+      div.className = 'option';
+      const status = e.isOpen ? 'OPEN' : 'CLOSED';
+      div.innerHTML = `
+        <div>
+          <strong>${e.name}</strong> <span class="pill">${status}</span><br/>
+          <span class="muted">options: ${e.options.length} &middot; votes: ${e.votes.length}</span>
+        </div>
+        <div>
+          <button ${e.isOpen ? 'disabled' : ''} onclick="openElection('${e.id}', true)">Open</button>
+          <button ${!e.isOpen ? 'disabled' : ''} onclick="openElection('${e.id}', false)">Close</button>
+          <button onclick="results('${e.id}')">Results</button>
+        </div>`;
+      container.appendChild(div);
+    }
+  }
+
+  function renderVoterElections(list) {
+    const container = document.getElementById('voterElections');
+    container.innerHTML = '';
+    for (const e of list) {
+      const div = document.createElement('div');
+      div.className = 'option';
+      const opts = e.options.map((o, j) => `<button onclick="vote('${e.id}', ${j})">${o}</button>`).join(' ');
+      div.innerHTML = `
+        <div>
+          <strong>${e.name}</strong><br/>
+          <span class="muted">${e.options.length} options &middot; ${e.votes.length} votes</span>
+        </div>
+        <div>${opts} <button onclick="results('${e.id}')">Results</button></div>`;
+      container.appendChild(div);
+    }
+  }
+
+  function loadAdminElections() {
+    const data = readData();
+    renderAdminElections(data.elections.slice().reverse());
+  }
+
+  function loadOpenElections() {
+    const data = readData();
+    const open = data.elections.filter(e => e.isOpen).slice().reverse();
+    renderVoterElections(open);
+  }
+
+  // expose functions for inline handlers
+  window.openElection = openElection;
+  window.vote = vote;
+  window.results = results;
+
+  // wire buttons
+  document.getElementById('registerBtn').addEventListener('click', register);
+  document.getElementById('loginBtn').addEventListener('click', login);
+  document.getElementById('logoutBtn').addEventListener('click', logout);
+  document.getElementById('createElectionBtn').addEventListener('click', createElection);
+
+  // boot
+  ensureAdmin();
+  setAuthUi();
+})();
+</script>
+</body>
+</html>
